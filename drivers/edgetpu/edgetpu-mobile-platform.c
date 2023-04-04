@@ -13,13 +13,17 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 
+#include <gcip/gcip-pm.h>
+
 #include "edgetpu-config.h"
+#include "edgetpu-dmabuf.h"
 #include "edgetpu-internal.h"
 #include "edgetpu-iremap-pool.h"
 #include "edgetpu-mmu.h"
 #include "edgetpu-mobile-platform.h"
 #include "edgetpu-soc.h"
 #include "edgetpu-telemetry.h"
+#include "edgetpu-thermal.h"
 #include "mobile-firmware.h"
 #include "mobile-pm.h"
 
@@ -56,7 +60,7 @@ static int edgetpu_platform_setup_fw_region(struct edgetpu_mobile_platform_dev *
 	struct resource r;
 	struct device_node *np;
 	int err;
-	size_t region_map_size = EDGETPU_DEFAULT_FW_SIZE_MAX + EDGETPU_DEFAULT_REMAPPED_DATA_SIZE;
+	size_t region_map_size = EDGETPU_MAX_FW_LIMIT;
 
 	np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!np) {
@@ -93,7 +97,7 @@ static int edgetpu_platform_setup_fw_region(struct edgetpu_mobile_platform_dev *
 	}
 
 	etmdev->fw_region_paddr = r.start;
-	etmdev->fw_region_size = EDGETPU_DEFAULT_FW_SIZE_MAX;
+	etmdev->fw_region_size = EDGETPU_DEFAULT_FW_LIMIT;
 
 	etmdev->remapped_data_addr = EDGETPU_INSTRUCTION_REMAP_BASE + etmdev->fw_region_size;
 	etmdev->remapped_data_size = EDGETPU_DEFAULT_REMAPPED_DATA_SIZE;
@@ -408,30 +412,40 @@ static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
 		goto out_tel_exit;
 	}
 
-	etdev_dbg(etdev, "Creating thermal device");
-	etdev->thermal = devm_tpu_thermal_create(etdev->dev, etdev);
+	ret = edgetpu_thermal_create(etdev);
+	if (ret)
+		etdev_warn(etdev, "Failed to create thermal device: %d", ret);
+
 	ret = edgetpu_mobile_platform_set_fw_ctx_memory(etmdev);
 	if (ret) {
 		etdev_err(etdev, "Failed to initialize fw context memory: %d", ret);
-		goto out_destroy_fw;
+		goto out_destroy_thermal;
+	}
+
+	ret = edgetpu_sync_fence_manager_create(etdev);
+	if (ret) {
+		etdev_err(etdev, "Failed to create DMA fence manager: %d", ret);
+		goto out_destroy_thermal;
 	}
 
 	if (etmdev->after_probe) {
 		ret = etmdev->after_probe(etmdev);
 		if (ret) {
 			dev_err(dev, "after_probe callback failed: %d", ret);
-			goto out_destroy_fw;
+			goto out_destroy_thermal;
 		}
 	}
 
 	dev_info(dev, "%s edgetpu initialized. Build: %s", etdev->dev_name, GIT_REPO_TAG);
 	/* Turn the device off unless a client request is already received. */
-	edgetpu_pm_shutdown(etdev, false);
+	gcip_pm_shutdown(etdev->pm, false);
 
 	edgetpu_debug_pointer = etdev;
 
 	return 0;
-out_destroy_fw:
+
+out_destroy_thermal:
+	edgetpu_thermal_destroy(etdev);
 	edgetpu_mobile_firmware_destroy(etdev);
 out_tel_exit:
 	edgetpu_telemetry_exit(etdev);
@@ -445,7 +459,7 @@ out_cleanup_fw:
 	edgetpu_platform_cleanup_fw_region(etmdev);
 out_shutdown:
 	dev_dbg(dev, "Probe finished with error %d, powering down", ret);
-	edgetpu_pm_shutdown(etdev, true);
+	gcip_pm_shutdown(etdev->pm, true);
 	return ret;
 }
 
@@ -454,15 +468,16 @@ static int edgetpu_mobile_platform_remove(struct platform_device *pdev)
 	struct edgetpu_dev *etdev = platform_get_drvdata(pdev);
 	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
 
+	edgetpu_thermal_destroy(etdev);
 	edgetpu_mobile_firmware_destroy(etdev);
 	edgetpu_platform_remove_irq(etmdev);
-	edgetpu_pm_get(etdev->pm);
+	gcip_pm_get(etdev->pm);
 	edgetpu_telemetry_exit(etdev);
 	edgetpu_device_remove(etdev);
 	edgetpu_iremap_pool_destroy(etdev);
 	edgetpu_platform_cleanup_fw_region(etmdev);
-	edgetpu_pm_put(etdev->pm);
-	edgetpu_pm_shutdown(etdev, true);
+	gcip_pm_put(etdev->pm);
+	gcip_pm_shutdown(etdev->pm, true);
 	edgetpu_mobile_pm_destroy(etdev);
 
 	edgetpu_debug_pointer = NULL;
