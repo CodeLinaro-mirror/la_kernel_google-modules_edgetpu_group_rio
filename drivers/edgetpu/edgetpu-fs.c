@@ -28,6 +28,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
+#include <trace/events/edgetpu.h>
 
 #include <gcip/gcip-pm.h>
 
@@ -43,9 +44,6 @@
 #include "edgetpu.h"
 
 #include <soc/google/tpu-ext.h>
-
-#define CREATE_TRACE_POINTS
-#include <trace/events/edgetpu.h>
 
 #define DRIVER_VERSION "1.0"
 
@@ -655,6 +653,26 @@ static int edgetpu_ioctl_test_external(struct edgetpu_client *client,
 	return ret;
 }
 
+static int
+edgetpu_ioctl_set_device_properties(struct edgetpu_dev *etdev,
+				    struct edgetpu_set_device_properties_ioctl __user *argp)
+{
+	struct edgetpu_dev_prop *device_prop = &etdev->device_prop;
+	struct edgetpu_set_device_properties_ioctl ibuf;
+
+	if (copy_from_user(&ibuf, argp, sizeof(ibuf)))
+		return -EFAULT;
+
+	mutex_lock(&device_prop->lock);
+
+	memcpy(&device_prop->opaque, &ibuf.opaque, sizeof(device_prop->opaque));
+	device_prop->initialized = true;
+
+	mutex_unlock(&device_prop->lock);
+
+	return 0;
+}
+
 long edgetpu_ioctl(struct file *file, uint cmd, ulong arg)
 {
 	struct edgetpu_client *client = file->private_data;
@@ -748,6 +766,9 @@ long edgetpu_ioctl(struct file *file, uint cmd, ulong arg)
 		break;
 	case EDGETPU_TEST_EXTERNAL:
 		ret = edgetpu_ioctl_test_external(client, argp);
+		break;
+	case EDGETPU_SET_DEVICE_PROPERTIES:
+		ret = edgetpu_ioctl_set_device_properties(client->etdev, argp);
 		break;
 	default:
 		return -ENOTTY; /* unknown command */
@@ -1035,6 +1056,10 @@ static int edgeptu_fs_add_interface(struct edgetpu_dev *etdev, struct edgetpu_de
 		return ret;
 	}
 
+	if (etiparams->name)
+		etiface->d_entry =
+			debugfs_create_symlink(etiparams->name, edgetpu_debugfs_dir,
+					       etdev->dev_name);
 	return 0;
 }
 
@@ -1070,6 +1095,7 @@ void edgetpu_fs_remove(struct edgetpu_dev *etdev)
 	for (i = 0; i < etdev->num_ifaces; i++) {
 		struct edgetpu_dev_iface *etiface = &etdev->etiface[i];
 
+		debugfs_remove(etiface->d_entry);
 		device_destroy(edgetpu_class, etiface->devno);
 		etiface->etcdev = NULL;
 		cdev_del(&etiface->cdev);
@@ -1125,4 +1151,6 @@ struct dentry *edgetpu_fs_debugfs_dir(void)
 MODULE_DESCRIPTION("Google EdgeTPU file operations");
 MODULE_VERSION(DRIVER_VERSION);
 MODULE_LICENSE("GPL v2");
+#ifdef GIT_REPO_TAG
 MODULE_INFO(gitinfo, GIT_REPO_TAG);
+#endif
