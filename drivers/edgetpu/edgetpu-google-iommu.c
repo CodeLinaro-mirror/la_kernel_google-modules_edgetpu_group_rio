@@ -553,6 +553,7 @@ int edgetpu_mmu_attach_domain(struct edgetpu_dev *etdev,
 		ret = -EBUSY;
 		goto err_detach;
 	}
+
 	etiommu->gdomains[pasid] = gdomain;
 	etdomain->pasid = pasid;
 	return 0;
@@ -571,6 +572,7 @@ void edgetpu_mmu_detach_domain(struct edgetpu_dev *etdev,
 		return;
 	if (pasid <= 0 || pasid >= EDGETPU_NCONTEXTS)
 		return;
+
 	etiommu->gdomains[pasid] = NULL;
 	etdomain->pasid = IOMMU_PASID_INVALID;
 	iommu_aux_detach_device(etdomain->gdomain->domain, etdev->dev);
